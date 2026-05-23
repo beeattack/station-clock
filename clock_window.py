@@ -1,0 +1,141 @@
+"""Borderless tkinter Toplevel window hosting the analog clock canvas.
+
+ClockWindow owns the 100 ms animation loop. ClockFace is purely
+responsible for drawing — this class drives time, sizing, drag, and
+always-on-top behavior from the Settings object.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from clock_face import ClockFace
+from settings import Settings
+
+
+SIZE_MAP = {"small": 150, "medium": 250, "large": 400}
+
+
+class ClockWindow(tk.Toplevel):
+    def __init__(
+        self,
+        master: tk.Misc | None,
+        settings: Settings,
+        *,
+        on_settings=None,
+        on_close=None,
+        on_save=None,
+    ) -> None:
+        super().__init__(master)
+        self.overrideredirect(True)
+
+        self.settings: Settings = settings
+        self.face = ClockFace()
+        self._tz = None
+        self._tick_id: str | None = None
+        self._drag_off_x = 0
+        self._drag_off_y = 0
+        self._on_settings = on_settings
+        self._on_close = on_close
+        self._on_save = on_save
+        self._topmost_var = tk.BooleanVar(value=settings.always_on_top)
+
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0)
+        self.canvas.pack()
+
+        for widget in (self, self.canvas):
+            widget.bind("<ButtonPress-1>", self._on_press)
+            widget.bind("<B1-Motion>", self._on_drag)
+            widget.bind("<Button-3>", self._show_context_menu)
+
+        self.apply_settings(settings)
+
+    def apply_settings(self, settings: Settings) -> None:
+        self.settings = settings
+
+        if self._tick_id is not None:
+            try:
+                self.after_cancel(self._tick_id)
+            except (ValueError, tk.TclError):
+                pass
+            self._tick_id = None
+
+        px = SIZE_MAP.get(settings.size, SIZE_MAP["medium"])
+        self.canvas.config(width=px, height=px, bg=settings.bg_color)
+        self.configure(bg=settings.bg_color)
+
+        self.wm_attributes("-topmost", bool(settings.always_on_top))
+        self.wm_attributes("-transparentcolor", settings.bg_color)
+        self.wm_attributes("-alpha", max(0.1, min(1.0, settings.opacity)))
+        self._topmost_var.set(settings.always_on_top)
+
+        try:
+            self._tz = ZoneInfo(settings.timezone)
+        except (ZoneInfoNotFoundError, ValueError, OSError):
+            self._tz = None
+
+        self._draw_now()
+
+        self._tick_id = self.after(100, self._tick)
+
+    def _tick(self) -> None:
+        self._draw_now()
+        self._tick_id = self.after(100, self._tick)
+
+    def _draw_now(self) -> None:
+        now = datetime.now(self._tz) if self._tz is not None else datetime.now()
+        self.face.draw(self.canvas, self.settings, now)
+
+    def _on_press(self, event: tk.Event) -> None:
+        self._drag_off_x = event.x_root - self.winfo_x()
+        self._drag_off_y = event.y_root - self.winfo_y()
+
+    def _on_drag(self, event: tk.Event) -> None:
+        new_x = event.x_root - self._drag_off_x
+        new_y = event.y_root - self._drag_off_y
+        self.geometry(f"+{new_x}+{new_y}")
+
+    def _show_context_menu(self, event: tk.Event) -> None:
+        menu = tk.Menu(self, tearoff=0)
+        if self._on_settings:
+            # Defer via after(0) so tk_popup's nested event loop fully exits
+            # before the settings dialog opens its own wait_window loop.
+            menu.add_command(
+                label="Settings...",
+                command=lambda: self.after(0, self._on_settings),
+            )
+            menu.add_separator()
+        self._topmost_var.set(self.settings.always_on_top)
+        menu.add_checkbutton(
+            label="Always on Top",
+            variable=self._topmost_var,
+            command=self._toggle_topmost,
+        )
+        menu.add_separator()
+        if self._on_close:
+            menu.add_command(
+                label="Close",
+                command=lambda: self.after(0, self._on_close),
+            )
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _toggle_topmost(self) -> None:
+        val = self._topmost_var.get()
+        self.settings.always_on_top = val
+        self.wm_attributes("-topmost", val)
+        if self._on_save:
+            self._on_save(self.settings)
+
+    def destroy(self) -> None:
+        if self._tick_id is not None:
+            try:
+                self.after_cancel(self._tick_id)
+            except (ValueError, tk.TclError):
+                pass
+            self._tick_id = None
+        super().destroy()

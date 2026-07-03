@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from clock_face import ClockFace
 from settings import Settings
+from windows_utils import get_cursor_monitor_workarea
 
 
 SIZE_MAP = {"small": 150, "medium": 250, "large": 400}
@@ -76,17 +77,18 @@ class ClockWindow(tk.Toplevel):
         except (ZoneInfoNotFoundError, ValueError, OSError):
             self._tz = None
 
-        self._draw_now()
+        # Redraw the static face (size/colours may have changed), then start
+        # the lightweight per-frame loop that only moves the hands.
+        self.face.render_static(self.canvas, self.settings, self._now())
 
         self._tick_id = self.after(100, self._tick)
 
     def _tick(self) -> None:
-        self._draw_now()
+        self.face.update_hands(self.canvas, self.settings, self._now())
         self._tick_id = self.after(100, self._tick)
 
-    def _draw_now(self) -> None:
-        now = datetime.now(self._tz) if self._tz is not None else datetime.now()
-        self.face.draw(self.canvas, self.settings, now)
+    def _now(self) -> datetime:
+        return datetime.now(self._tz) if self._tz is not None else datetime.now()
 
     def _on_press(self, event: tk.Event) -> None:
         self._drag_off_x = event.x_root - self.winfo_x()
@@ -106,7 +108,11 @@ class ClockWindow(tk.Toplevel):
                 label="Settings...",
                 command=lambda: self.after(0, self._on_settings),
             )
-            menu.add_separator()
+        menu.add_command(
+            label="Move to Current Screen",
+            command=lambda: self.after(0, self.move_to_current_screen),
+        )
+        menu.add_separator()
         self._topmost_var.set(self.settings.always_on_top)
         menu.add_checkbutton(
             label="Always on Top",
@@ -123,6 +129,23 @@ class ClockWindow(tk.Toplevel):
             menu.tk_popup(event.x_root, event.y_root)
         finally:
             menu.grab_release()
+
+    def move_to_current_screen(self) -> None:
+        """Center the clock on the monitor currently under the mouse cursor.
+
+        Useful on multi-monitor setups when the clock ends up on a screen that
+        is off, disconnected, or simply not the one you're looking at.
+        """
+        area = get_cursor_monitor_workarea()
+        if area is None:
+            return
+        left, top, right, bottom = area
+
+        px = SIZE_MAP.get(self.settings.size, SIZE_MAP["medium"])
+        x = left + ((right - left) - px) // 2
+        y = top + ((bottom - top) - px) // 2
+        self.geometry(f"+{x}+{y}")
+        self.lift()
 
     def _toggle_topmost(self) -> None:
         val = self._topmost_var.get()

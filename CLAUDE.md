@@ -28,10 +28,12 @@ python main.py
 Station_Clock/
 ├── main.py              # Entry point; bootstraps app and system tray
 ├── clock_window.py      # ClockWindow: tkinter Toplevel with canvas clock face
-├── clock_face.py        # ClockFace: pure drawing logic (hands, ticks, numerals)
+├── clock_face.py        # ClockFace: static face drawn once, hands moved per frame
 ├── settings.py          # Settings dataclass + load/save JSON config
 ├── settings_dialog.py   # SettingsDialog: tkinter dialog for user preferences
-├── windows_utils.py     # Auto-start registry helpers, tray icon builder
+├── windows_utils.py     # Auto-start registry, tray icon + app icon (.ico) builder
+├── create_shortcut.py   # Creates a desktop shortcut using icon.ico
+├── icon.ico             # Generated multi-resolution app icon (16–256 px)
 └── .claude/
     └── agents/          # Subagent role definitions for the dev team
 ```
@@ -80,6 +82,23 @@ python main.py
 # Run with a specific config (for testing)
 python main.py --config path/to/config.json
 
-# Build a standalone EXE (optional, requires pyinstaller)
-pyinstaller --onefile --windowed --name StationClock main.py
+# (Re)generate the app icon (icon.ico) from code
+python windows_utils.py
+
+# Create a desktop shortcut that uses the app icon
+python create_shortcut.py
+
+# Build a standalone EXE (icon embedded via the spec)
+pyinstaller StationClock.spec
+# or, ad hoc:
+pyinstaller --onefile --windowed --name StationClock --icon icon.ico main.py
 ```
+
+## Rendering & Icon Notes
+
+- `ClockFace.render_static()` draws the face/ticks/numerals once and creates the
+  three hands; `ClockFace.update_hands()` only repositions hands via
+  `canvas.coords()` each 100 ms tick (no per-frame delete/recreate).
+- The app icon is generated programmatically in `windows_utils.render_clock_icon()`
+  (supersampled + LANCZOS downscale for anti-aliasing). `generate_ico()` writes the
+  multi-size `icon.ico`; `ensure_app_icon()` creates it on first run if missing.

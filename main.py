@@ -21,6 +21,7 @@ from windows_utils import (
     build_tray_image,
     disable_autostart,
     enable_autostart,
+    ensure_app_icon,
     is_autostart_enabled,
 )
 
@@ -44,6 +45,15 @@ def main() -> None:
 
     root = tk.Tk()
     root.withdraw()
+
+    # Apply the app icon to every window tkinter creates (settings dialog,
+    # colour pickers). The main clock is borderless so it has no titlebar icon.
+    icon_path = ensure_app_icon()
+    if icon_path is not None:
+        try:
+            root.iconbitmap(default=str(icon_path))
+        except tk.TclError:
+            pass
 
     state = {"settings": settings, "visible": True, "icon": None}
 
@@ -87,6 +97,15 @@ def main() -> None:
     def on_settings(icon, item) -> None:
         root.after(0, _open)
 
+    def on_move_to_screen(icon, item) -> None:
+        def _move() -> None:
+            if not state["visible"]:
+                clock.deiconify()
+                state["visible"] = True
+            clock.move_to_current_screen()
+
+        root.after(0, _move)
+
     def on_toggle_autostart(icon, item) -> None:
         new_value = not state["settings"].auto_start
         if new_value:
@@ -104,6 +123,7 @@ def main() -> None:
 
     menu = Menu(
         MenuItem("Show / Hide", on_toggle_visibility, default=True),
+        MenuItem("Move to Current Screen", on_move_to_screen),
         MenuItem("Settings...", on_settings),
         Menu.SEPARATOR,
         MenuItem(

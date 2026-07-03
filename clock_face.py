@@ -1,7 +1,13 @@
-"""Pure drawing logic for the railway-station analog clock face.
+"""Drawing logic for the railway-station analog clock face.
 
-ClockFace is stateless: each call to draw() clears the canvas and renders
-every element from scratch based on the supplied Settings and datetime.
+Performance model: the static elements (face, ticks, numerals) are drawn
+once by ``render_static`` and never touched again while running. Every
+animation frame only calls ``update_hands``, which repositions the three
+hands and the second-hand disc with ``canvas.coords`` — a handful of cheap
+moves instead of deleting and recreating ~75 canvas items 10x/second.
+
+Call ``render_static`` whenever the size or any colour changes (i.e. on
+settings apply); call ``update_hands`` on every tick.
 """
 
 from __future__ import annotations
@@ -14,12 +20,32 @@ from settings import Settings
 
 
 class ClockFace:
-    def draw(self, canvas: tk.Canvas, settings: Settings, now: datetime) -> None:
+    def __init__(self) -> None:
+        # Cached geometry (cx, cy, R) and lengths, plus canvas item ids for
+        # the moving parts. Populated by render_static().
+        self._geom: tuple[float, float, float] | None = None
+        self._lengths: dict[str, float] = {}
+        self._hour_id: int | None = None
+        self._min_id: int | None = None
+        self._sec_id: int | None = None
+        self._dot_id: int | None = None
+
+    def render_static(self, canvas: tk.Canvas, settings: Settings, now: datetime) -> None:
+        """Clear the canvas and draw everything once, caching hand item ids."""
         canvas.delete("all")
+        self._hour_id = self._min_id = self._sec_id = self._dot_id = None
 
         size = int(canvas["width"])
         cx = cy = size / 2
         R = size / 2
+        self._geom = (cx, cy, R)
+        self._lengths = {
+            "hour": R * 0.50,
+            "minute": R * 0.75,
+            "second": R * 0.85,
+            "second_tail": R * 0.18,
+            "dot": R * 0.035,
+        }
 
         canvas.configure(bg=settings.bg_color)
 
@@ -35,8 +61,56 @@ class ClockFace:
 
         self._draw_ticks(canvas, cx, cy, R, settings)
         self._draw_numerals(canvas, cx, cy, R, settings)
-        self._draw_hands(canvas, cx, cy, R, settings, now)
+        self._create_hands(canvas, cx, cy, R, settings)
         self._draw_center_cap(canvas, cx, cy, R, settings)
+
+        self.update_hands(canvas, settings, now)
+
+    def update_hands(self, canvas: tk.Canvas, settings: Settings, now: datetime) -> None:
+        """Reposition the hands for the given time. Cheap; called every tick."""
+        if self._geom is None or self._hour_id is None:
+            self.render_static(canvas, settings, now)
+            return
+
+        cx, cy, R = self._geom
+        seconds = now.second + now.microsecond / 1_000_000
+        minutes = now.minute + seconds / 60
+        hours = (now.hour % 12) + minutes / 60
+
+        hr_angle = math.radians(hours * 30 - 90)
+        min_angle = math.radians(minutes * 6 - 90)
+        sec_angle = math.radians(seconds * 6 - 90)
+
+        canvas.coords(
+            self._hour_id,
+            cx, cy,
+            cx + math.cos(hr_angle) * self._lengths["hour"],
+            cy + math.sin(hr_angle) * self._lengths["hour"],
+        )
+        canvas.coords(
+            self._min_id,
+            cx, cy,
+            cx + math.cos(min_angle) * self._lengths["minute"],
+            cy + math.sin(min_angle) * self._lengths["minute"],
+        )
+
+        sec_len = self._lengths["second"]
+        sec_tail = self._lengths["second_tail"]
+        tip_x = cx + math.cos(sec_angle) * sec_len
+        tip_y = cy + math.sin(sec_angle) * sec_len
+        canvas.coords(
+            self._sec_id,
+            cx - math.cos(sec_angle) * sec_tail,
+            cy - math.sin(sec_angle) * sec_tail,
+            tip_x, tip_y,
+        )
+
+        dot_r = self._lengths["dot"]
+        canvas.coords(
+            self._dot_id,
+            tip_x - dot_r, tip_y - dot_r,
+            tip_x + dot_r, tip_y + dot_r,
+        )
 
     def _draw_ticks(self, canvas, cx, cy, R, settings):
         outer = R * 0.92
@@ -53,12 +127,9 @@ class ClockFace:
             inner = hour_inner if is_hour else min_inner
             width = hour_w if is_hour else min_w
 
-            x1 = cx + cos_t * inner
-            y1 = cy + sin_t * inner
-            x2 = cx + cos_t * outer
-            y2 = cy + sin_t * outer
             canvas.create_line(
-                x1, y1, x2, y2,
+                cx + cos_t * inner, cy + sin_t * inner,
+                cx + cos_t * outer, cy + sin_t * outer,
                 fill=settings.tick_color,
                 width=width,
                 capstyle="round",
@@ -71,68 +142,35 @@ class ClockFace:
 
         for h in range(1, 13):
             theta = math.radians(h * 30 - 90)
-            x = cx + math.cos(theta) * radius
-            y = cy + math.sin(theta) * radius
             canvas.create_text(
-                x, y,
+                cx + math.cos(theta) * radius,
+                cy + math.sin(theta) * radius,
                 text=str(h),
                 fill=settings.numeral_color,
                 font=font,
             )
 
-    def _draw_hands(self, canvas, cx, cy, R, settings, now):
-        seconds = now.second + now.microsecond / 1_000_000
-        minutes = now.minute + seconds / 60
-        hours = (now.hour % 12) + minutes / 60
-
-        hr_angle = math.radians(hours * 30 - 90)
-        min_angle = math.radians(minutes * 6 - 90)
-        sec_angle = math.radians(seconds * 6 - 90)
-
-        hr_len = R * 0.50
-        min_len = R * 0.75
-        sec_len = R * 0.85
-        sec_tail = R * 0.18
-
+    def _create_hands(self, canvas, cx, cy, R, settings):
+        """Create the hand items once at the centre; positioned by update_hands."""
         hr_w = max(4, R * 0.05)
         min_w = max(3, R * 0.035)
         sec_w = max(1, R * 0.012)
 
-        canvas.create_line(
-            cx, cy,
-            cx + math.cos(hr_angle) * hr_len,
-            cy + math.sin(hr_angle) * hr_len,
-            fill=settings.hour_hand_color,
-            width=hr_w,
-            capstyle="round",
+        self._hour_id = canvas.create_line(
+            cx, cy, cx, cy,
+            fill=settings.hour_hand_color, width=hr_w, capstyle="round",
         )
-
-        canvas.create_line(
-            cx, cy,
-            cx + math.cos(min_angle) * min_len,
-            cy + math.sin(min_angle) * min_len,
-            fill=settings.minute_hand_color,
-            width=min_w,
-            capstyle="round",
+        self._min_id = canvas.create_line(
+            cx, cy, cx, cy,
+            fill=settings.minute_hand_color, width=min_w, capstyle="round",
         )
-
-        tail_x = cx - math.cos(sec_angle) * sec_tail
-        tail_y = cy - math.sin(sec_angle) * sec_tail
-        tip_x = cx + math.cos(sec_angle) * sec_len
-        tip_y = cy + math.sin(sec_angle) * sec_len
-        canvas.create_line(
-            tail_x, tail_y, tip_x, tip_y,
-            fill=settings.second_hand_color,
-            width=sec_w,
-            capstyle="round",
+        self._sec_id = canvas.create_line(
+            cx, cy, cx, cy,
+            fill=settings.second_hand_color, width=sec_w, capstyle="round",
         )
-
-        dot_r = R * 0.035
-        canvas.create_oval(
-            tip_x - dot_r, tip_y - dot_r,
-            tip_x + dot_r, tip_y + dot_r,
-            fill=settings.second_hand_color,
-            outline=settings.second_hand_color,
+        self._dot_id = canvas.create_oval(
+            cx, cy, cx, cy,
+            fill=settings.second_hand_color, outline=settings.second_hand_color,
         )
 
     def _draw_center_cap(self, canvas, cx, cy, R, settings):

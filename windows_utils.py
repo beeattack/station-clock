@@ -2,14 +2,17 @@
 
 - Auto-start via the HKCU Run registry key.
 - Programmatic tray icon image construction.
+- Multi-monitor lookup for repositioning the clock.
 """
 
 from __future__ import annotations
 
+import ctypes
 import math
 import os
 import sys
 import winreg
+from ctypes import wintypes
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -17,6 +20,39 @@ from PIL import Image, ImageDraw
 
 REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 APP_NAME = "StationClock"
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+def get_cursor_monitor_workarea() -> tuple[int, int, int, int] | None:
+    """Return (left, top, right, bottom) work area of the monitor under the cursor.
+
+    The work area excludes the taskbar. Returns None if the query fails.
+    """
+    try:
+        user32 = ctypes.windll.user32
+        pt = wintypes.POINT()
+        if not user32.GetCursorPos(ctypes.byref(pt)):
+            return None
+        MONITOR_DEFAULTTONEAREST = 2
+        user32.MonitorFromPoint.restype = wintypes.HANDLE
+        hmon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+
+        info = _MONITORINFO()
+        info.cbSize = ctypes.sizeof(_MONITORINFO)
+        if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return None
+        r = info.rcWork
+        return (r.left, r.top, r.right, r.bottom)
+    except (OSError, AttributeError):
+        return None
 
 
 def _get_executable_command() -> str:
@@ -68,43 +104,108 @@ def is_autostart_enabled() -> bool:
         return False
 
 
-def build_tray_image() -> Image.Image:
-    """Construct a 64x64 RGBA tray icon resembling a classic station clock."""
-    size = 64
-    image = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+_BLACK = (20, 20, 20, 255)
+_WHITE = (255, 255, 255, 255)
+_RED = (214, 40, 40, 255)
+
+# Classic "ten past ten" display — balanced and instantly reads as a clock.
+_HOUR = 10 + 9 / 60        # 10:09, hour hand nudged off the 10
+_MINUTE = 8                # ~08 minutes
+_SECOND = 38               # red hand lower-left
+
+_ICO_SIZES = (16, 24, 32, 48, 64, 128, 256)
+
+
+def render_clock_icon(px: int, supersample: int = 4) -> Image.Image:
+    """Render an anti-aliased station-clock icon as an RGBA image of px*px.
+
+    PIL's drawing primitives are not anti-aliased, so we draw at ``supersample``
+    times the target resolution and downscale with LANCZOS for smooth edges.
+    """
+    s = px * supersample
+    image = Image.new("RGBA", (s, s), (0, 0, 0, 0))
     draw = ImageDraw.Draw(image)
 
-    margin = 4
-    face_bbox = (margin, margin, size - margin, size - margin)
-    draw.ellipse(face_bbox, fill=(255, 255, 255, 255), outline=(0, 0, 0, 255), width=2)
+    c = s / 2
+    margin = s * 0.06
+    R = c - margin
 
-    center = (size / 2, size / 2)
-    radius = (size / 2) - margin
+    # Outer ring + white face.
+    ring_w = max(2, s * 0.05)
+    draw.ellipse((c - R, c - R, c + R, c + R), fill=_WHITE, outline=_BLACK, width=int(ring_w))
 
-    for hour in range(12):
-        angle = math.radians(hour * 30 - 90)
-        outer_x = center[0] + radius * math.cos(angle)
-        outer_y = center[1] + radius * math.sin(angle)
-        inner_r = radius - 6
-        inner_x = center[0] + inner_r * math.cos(angle)
-        inner_y = center[1] + inner_r * math.sin(angle)
-        draw.line((inner_x, inner_y, outer_x, outer_y), fill=(0, 0, 0, 255), width=2)
+    # Minute ticks (thin) and hour markers (thick bars).
+    for i in range(60):
+        theta = math.radians(i * 6 - 90)
+        cos_t, sin_t = math.cos(theta), math.sin(theta)
+        is_hour = (i % 5 == 0)
+        outer = R * 0.90
+        inner = R * (0.78 if is_hour else 0.84)
+        width = max(1, int(s * (0.022 if is_hour else 0.009)))
+        draw.line(
+            (c + cos_t * inner, c + sin_t * inner, c + cos_t * outer, c + sin_t * outer),
+            fill=_BLACK, width=width,
+        )
 
-    hour_angle = math.radians(10 * 30 - 90)
-    hour_len = radius * 0.5
-    hx = center[0] + hour_len * math.cos(hour_angle)
-    hy = center[1] + hour_len * math.sin(hour_angle)
-    draw.line((center[0], center[1], hx, hy), fill=(0, 0, 0, 255), width=3)
+    def hand(value_units, length_frac, width_frac, color, tail_frac=0.0):
+        angle = math.radians(value_units * 30 - 90)
+        cos_a, sin_a = math.cos(angle), math.sin(angle)
+        x1 = c - cos_a * R * tail_frac
+        y1 = c - sin_a * R * tail_frac
+        x2 = c + cos_a * R * length_frac
+        y2 = c + sin_a * R * length_frac
+        draw.line((x1, y1, x2, y2), fill=color, width=max(2, int(s * width_frac)))
+        return x2, y2
 
-    min_angle = math.radians(2 * 30 - 90)
-    min_len = radius * 0.75
-    mx = center[0] + min_len * math.cos(min_angle)
-    my = center[1] + min_len * math.sin(min_angle)
-    draw.line((center[0], center[1], mx, my), fill=(0, 0, 0, 255), width=2)
+    hand(_HOUR, 0.52, 0.045, _BLACK)
+    hand(_MINUTE / 5, 0.78, 0.032, _BLACK)
+    tip_x, tip_y = hand(_SECOND / 5, 0.82, 0.014, _RED, tail_frac=0.20)
 
-    draw.ellipse(
-        (center[0] - 2, center[1] - 2, center[0] + 2, center[1] + 2),
-        fill=(0, 0, 0, 255),
-    )
+    # Red second-hand disc (Swiss railway "lollipop") and centre cap.
+    disc = R * 0.06
+    draw.ellipse((tip_x - disc, tip_y - disc, tip_x + disc, tip_y + disc), fill=_RED)
+    cap = R * 0.05
+    draw.ellipse((c - cap, c - cap, c + cap, c + cap), fill=_BLACK)
 
-    return image
+    return image.resize((px, px), Image.LANCZOS)
+
+
+def build_tray_image() -> Image.Image:
+    """Construct a 64x64 RGBA tray icon resembling a classic station clock."""
+    return render_clock_icon(64)
+
+
+def app_icon_path() -> Path:
+    """Path to the multi-resolution .ico.
+
+    When frozen by PyInstaller the icon is extracted to the bundle dir
+    (``sys._MEIPASS``); otherwise it lives next to this module.
+    """
+    base = getattr(sys, "_MEIPASS", None)
+    if base:
+        return Path(base) / "icon.ico"
+    return Path(__file__).resolve().parent / "icon.ico"
+
+
+def generate_ico(path: Path | None = None) -> Path:
+    """Write a multi-resolution Windows .ico for desktop/shortcut/window use."""
+    path = path or app_icon_path()
+    base = render_clock_icon(256)
+    base.save(path, format="ICO", sizes=[(n, n) for n in _ICO_SIZES])
+    return path
+
+
+def ensure_app_icon() -> Path | None:
+    """Return the .ico path, generating it on first run. None if it can't."""
+    path = app_icon_path()
+    if path.exists():
+        return path
+    try:
+        return generate_ico(path)
+    except OSError:
+        return None
+
+
+if __name__ == "__main__":
+    out = generate_ico()
+    print(f"Wrote {out}")

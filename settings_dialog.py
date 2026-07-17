@@ -31,6 +31,14 @@ _SIZE_OPTIONS: list[tuple[str, str]] = [
     ("large", "Large"),
 ]
 
+_ALARM_INTERVALS: list[int] = [1, 5, 10, 15, 30, 60]
+
+_ALARM_TYPES: list[tuple[str, str]] = [
+    ("flash", "Flash clock face"),
+    ("sound", "Sound"),
+    ("both", "Flash + Sound"),
+]
+
 
 def _contrasting_fg(hex_color: str) -> str:
     """Return black or white for readable text on the given hex background."""
@@ -67,6 +75,13 @@ class SettingsDialog:
         self._opacity_var = tk.DoubleVar(value=current.opacity)
         self._auto_start_var = tk.BooleanVar(value=current.auto_start)
         self._always_on_top_var = tk.BooleanVar(value=current.always_on_top)
+        self._alarm_enabled_var = tk.BooleanVar(value=current.alarm_enabled)
+        self._alarm_interval_var = tk.StringVar(value=str(current.alarm_interval_minutes))
+        alarm_type_labels = dict(_ALARM_TYPES)
+        self._alarm_type_var = tk.StringVar(
+            value=alarm_type_labels.get(current.alarm_type, alarm_type_labels["flash"])
+        )
+        self._color_vars["alarm_flash_color"] = tk.StringVar(value=current.alarm_flash_color)
 
         self._build_ui()
 
@@ -82,8 +97,9 @@ class SettingsDialog:
         self._build_size_section(container).grid(row=0, column=0, sticky="ew", pady=(0, 8))
         self._build_timezone_section(container).grid(row=1, column=0, sticky="ew", pady=(0, 8))
         self._build_colors_section(container).grid(row=2, column=0, sticky="ew", pady=(0, 8))
-        self._build_behavior_section(container).grid(row=3, column=0, sticky="ew", pady=(0, 8))
-        self._build_buttons(container).grid(row=4, column=0, sticky="e", pady=(4, 0))
+        self._build_alarm_section(container).grid(row=3, column=0, sticky="ew", pady=(0, 8))
+        self._build_behavior_section(container).grid(row=4, column=0, sticky="ew", pady=(0, 8))
+        self._build_buttons(container).grid(row=5, column=0, sticky="e", pady=(4, 0))
 
     def _build_size_section(self, parent: tk.Widget) -> ttk.LabelFrame:
         frame = ttk.LabelFrame(parent, text="Clock Size", padding=8)
@@ -122,6 +138,45 @@ class SettingsDialog:
             )
             btn.grid(row=row, column=1, sticky="w", pady=2)
             self._color_buttons[field_name] = btn
+        return frame
+
+    def _build_alarm_section(self, parent: tk.Widget) -> ttk.LabelFrame:
+        frame = ttk.LabelFrame(parent, text="Alarm", padding=8)
+        ttk.Checkbutton(
+            frame, text="Enable interval alarm", variable=self._alarm_enabled_var
+        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=2)
+
+        ttk.Label(frame, text="Every").grid(row=1, column=0, sticky="w", pady=2)
+        ttk.Combobox(
+            frame,
+            textvariable=self._alarm_interval_var,
+            values=[str(m) for m in _ALARM_INTERVALS],
+            width=5,
+        ).grid(row=1, column=1, sticky="w", padx=(6, 4), pady=2)
+        ttk.Label(frame, text="minutes").grid(row=1, column=2, sticky="w", pady=2)
+
+        ttk.Label(frame, text="Alert:").grid(row=2, column=0, sticky="w", pady=2)
+        ttk.Combobox(
+            frame,
+            textvariable=self._alarm_type_var,
+            values=[label for _, label in _ALARM_TYPES],
+            state="readonly",
+            width=16,
+        ).grid(row=2, column=1, columnspan=2, sticky="w", padx=(6, 0), pady=2)
+
+        ttk.Label(frame, text="Flash color:").grid(row=3, column=0, sticky="w", pady=2)
+        flash_hex = self._color_vars["alarm_flash_color"].get()
+        btn = tk.Button(
+            frame,
+            text=flash_hex,
+            bg=flash_hex,
+            fg=_contrasting_fg(flash_hex),
+            width=12,
+            relief="raised",
+            command=lambda: self._pick_color("alarm_flash_color"),
+        )
+        btn.grid(row=3, column=1, columnspan=2, sticky="w", padx=(6, 0), pady=2)
+        self._color_buttons["alarm_flash_color"] = btn
         return frame
 
     def _build_behavior_section(self, parent: tk.Widget) -> ttk.LabelFrame:
@@ -164,6 +219,13 @@ class SettingsDialog:
         btn.configure(text=normalized, bg=normalized, fg=_contrasting_fg(normalized))
 
     def _on_ok(self) -> None:
+        try:
+            interval = max(1, int(self._alarm_interval_var.get()))
+        except ValueError:
+            interval = 15
+        label_to_type = {label: value for value, label in _ALARM_TYPES}
+        alarm_type = label_to_type.get(self._alarm_type_var.get(), "flash")
+
         new_settings = Settings(
             size=self._size_var.get(),
             timezone=self._timezone_var.get(),
@@ -178,6 +240,10 @@ class SettingsDialog:
             opacity=round(self._opacity_var.get(), 2),
             auto_start=self._auto_start_var.get(),
             always_on_top=self._always_on_top_var.get(),
+            alarm_enabled=self._alarm_enabled_var.get(),
+            alarm_interval_minutes=interval,
+            alarm_type=alarm_type,
+            alarm_flash_color=self._color_vars["alarm_flash_color"].get(),
         )
         self.top.destroy()
         if self._on_apply:

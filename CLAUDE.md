@@ -61,9 +61,25 @@ Station_Clock/
   "tick_color": "#000000",
   "numeral_color": "#000000",
   "auto_start": false,
-  "always_on_top": false
+  "always_on_top": false,
+  "alarm_enabled": false,
+  "alarm_interval_minutes": 15,
+  "alarm_type": "flash",
+  "alarm_flash_color": "#FF3B30"
 }
 ```
+
+## Alarm Feature
+
+- Interval alarm fires on wall-clock minute boundaries: every N minutes means
+  at minutes divisible by N (e.g. 15 → :00, :15, :30, :45) in the clock's timezone.
+- `alarm_type` is one of `"flash"` (clock face flashes `alarm_flash_color` for
+  30 seconds at 250 ms per toggle), `"sound"` (Windows `SystemExclamation` via
+  `winsound`, async), or `"both"`. Left-clicking the clock dismisses an
+  active flash immediately.
+- Trigger logic lives in `ClockWindow._check_alarm()` (called from the 100 ms tick);
+  a `(hour, minute)` slot guard prevents re-firing within the same minute.
+- `ClockFace.set_face_color()` recolors the cached face oval for the flash effect.
 
 ## Key Architecture Rules
 

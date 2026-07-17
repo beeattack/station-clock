@@ -11,12 +11,22 @@ import tkinter as tk
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+try:
+    import winsound
+except ImportError:  # non-Windows platforms
+    winsound = None
+
 from clock_face import ClockFace
 from settings import Settings
 from windows_utils import get_cursor_monitor_workarea
 
 
 SIZE_MAP = {"small": 150, "medium": 250, "large": 400}
+
+FLASH_STEP_MS = 250
+FLASH_DURATION_MS = 30_000
+# Even so the sequence starts on the flash color and ends restored.
+FLASH_TOGGLES = FLASH_DURATION_MS // FLASH_STEP_MS  # 120 toggles = 60 cycles
 
 
 class ClockWindow(tk.Toplevel):
@@ -41,6 +51,9 @@ class ClockWindow(tk.Toplevel):
         self._on_settings = on_settings
         self._on_close = on_close
         self._on_save = on_save
+        self._alarm_last_slot: tuple[int, int] | None = None
+        self._flash_id: str | None = None
+        self._flash_remaining = 0
         self._topmost_var = tk.BooleanVar(value=settings.always_on_top)
 
         self.canvas = tk.Canvas(self, highlightthickness=0, bd=0)
@@ -55,6 +68,7 @@ class ClockWindow(tk.Toplevel):
 
     def apply_settings(self, settings: Settings) -> None:
         self.settings = settings
+        self._cancel_flash()
 
         if self._tick_id is not None:
             try:
@@ -84,13 +98,78 @@ class ClockWindow(tk.Toplevel):
         self._tick_id = self.after(100, self._tick)
 
     def _tick(self) -> None:
-        self.face.update_hands(self.canvas, self.settings, self._now())
+        now = self._now()
+        self.face.update_hands(self.canvas, self.settings, now)
+        self._check_alarm(now)
         self._tick_id = self.after(100, self._tick)
+
+    def _check_alarm(self, now: datetime) -> None:
+        """Fire the alarm once whenever the wall-clock minute hits a multiple
+        of the configured interval (e.g. every 15 min -> :00, :15, :30, :45)."""
+        if not self.settings.alarm_enabled:
+            return
+        interval = max(1, int(self.settings.alarm_interval_minutes))
+        if now.minute % interval != 0:
+            return
+        slot = (now.hour, now.minute)
+        if slot == self._alarm_last_slot:
+            return
+        self._alarm_last_slot = slot
+        self._fire_alarm()
+
+    def _fire_alarm(self) -> None:
+        if self.settings.alarm_type in ("sound", "both"):
+            self._play_alarm_sound()
+        if self.settings.alarm_type in ("flash", "both"):
+            self._start_flash()
+
+    def _play_alarm_sound(self) -> None:
+        if winsound is None:
+            self.bell()
+            return
+        try:
+            winsound.PlaySound(
+                "SystemExclamation", winsound.SND_ALIAS | winsound.SND_ASYNC
+            )
+        except RuntimeError:
+            pass
+
+    def _start_flash(self) -> None:
+        self._cancel_flash()
+        self._flash_remaining = FLASH_TOGGLES
+        self._flash_step()
+
+    def _flash_step(self) -> None:
+        self._flash_id = None
+        if self._flash_remaining <= 0:
+            self.face.set_face_color(self.canvas, self.settings.face_color)
+            return
+        # Even counts show the flash color, odd counts restore the face,
+        # so the sequence always ends back on the normal face color.
+        color = (
+            self.settings.alarm_flash_color
+            if self._flash_remaining % 2 == 0
+            else self.settings.face_color
+        )
+        self.face.set_face_color(self.canvas, color)
+        self._flash_remaining -= 1
+        self._flash_id = self.after(FLASH_STEP_MS, self._flash_step)
+
+    def _cancel_flash(self) -> None:
+        if self._flash_id is not None:
+            try:
+                self.after_cancel(self._flash_id)
+            except (ValueError, tk.TclError):
+                pass
+            self._flash_id = None
+        self._flash_remaining = 0
+        self.face.set_face_color(self.canvas, self.settings.face_color)
 
     def _now(self) -> datetime:
         return datetime.now(self._tz) if self._tz is not None else datetime.now()
 
     def _on_press(self, event: tk.Event) -> None:
+        self._cancel_flash()  # clicking the clock dismisses an active alarm flash
         self._drag_off_x = event.x_root - self.winfo_x()
         self._drag_off_y = event.y_root - self.winfo_y()
 
@@ -155,6 +234,12 @@ class ClockWindow(tk.Toplevel):
             self._on_save(self.settings)
 
     def destroy(self) -> None:
+        if self._flash_id is not None:
+            try:
+                self.after_cancel(self._flash_id)
+            except (ValueError, tk.TclError):
+                pass
+            self._flash_id = None
         if self._tick_id is not None:
             try:
                 self.after_cancel(self._tick_id)

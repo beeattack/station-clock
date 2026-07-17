@@ -25,6 +25,7 @@ class ClockFace:
         # the moving parts. Populated by render_static().
         self._geom: tuple[float, float, float] | None = None
         self._lengths: dict[str, float] = {}
+        self._face_id: int | None = None
         self._hour_id: int | None = None
         self._min_id: int | None = None
         self._sec_id: int | None = None
@@ -33,6 +34,7 @@ class ClockFace:
     def render_static(self, canvas: tk.Canvas, settings: Settings, now: datetime) -> None:
         """Clear the canvas and draw everything once, caching hand item ids."""
         canvas.delete("all")
+        self._face_id = None
         self._hour_id = self._min_id = self._sec_id = self._dot_id = None
 
         size = int(canvas["width"])
@@ -51,7 +53,7 @@ class ClockFace:
 
         face_inset = R * 0.95
         border_w = max(2, R * 0.03)
-        canvas.create_oval(
+        self._face_id = canvas.create_oval(
             cx - face_inset, cy - face_inset,
             cx + face_inset, cy + face_inset,
             fill=settings.face_color,
@@ -111,6 +113,11 @@ class ClockFace:
             tip_x - dot_r, tip_y - dot_r,
             tip_x + dot_r, tip_y + dot_r,
         )
+
+    def set_face_color(self, canvas: tk.Canvas, color: str) -> None:
+        """Recolor the clock face dial (used by the alarm flash effect)."""
+        if self._face_id is not None:
+            canvas.itemconfigure(self._face_id, fill=color)
 
     def _draw_ticks(self, canvas, cx, cy, R, settings):
         outer = R * 0.92

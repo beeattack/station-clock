@@ -30,6 +30,10 @@ class Settings:
     opacity: float = 1.0
     auto_start: bool = False
     always_on_top: bool = True
+    alarm_enabled: bool = False
+    alarm_interval_minutes: int = 15
+    alarm_type: str = "flash"  # "flash", "sound", or "both"
+    alarm_flash_color: str = "#FF3B30"
 
 
 def load(path: Path = CONFIG_PATH) -> Settings:

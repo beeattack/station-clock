@@ -31,27 +31,82 @@ class _MONITORINFO(ctypes.Structure):
     ]
 
 
+_MONITOR_DEFAULTTONEAREST = 2
+_SM_CXSCREEN = 0
+_SM_CYSCREEN = 1
+# DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is the pseudo-handle (void*)-4.
+_DPI_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4 & (2**64 - 1))
+
+
+def _configure_user32(user32) -> None:
+    """Set ctypes signatures. MonitorFromPoint takes a POINT *by value*, which
+    ctypes marshals incorrectly on x64 unless argtypes is declared explicitly."""
+    user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+    user32.MonitorFromPoint.restype = wintypes.HANDLE
+    user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+    user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
+
+
 def get_cursor_monitor_workarea() -> tuple[int, int, int, int] | None:
-    """Return (left, top, right, bottom) work area of the monitor under the cursor.
+    """Return (left, top, right, bottom) work area of the monitor under the
+    cursor, expressed in the coordinate space tkinter uses for window geometry.
+
+    Station Clock runs DPI-unaware, so on a scaled display Windows hands this
+    process a *virtualized* desktop (e.g. 1536x960 for a 1920x1200 panel at
+    125%), and tkinter positions windows in that virtualized space. The monitor
+    APIs, however, must be queried in a DPI-aware thread context to get correct
+    per-monitor *physical* rectangles — otherwise, on multi-monitor setups with
+    mixed scaling, the virtualized rects don't line up with where the window
+    actually lands. We read physical coordinates, then scale them back into the
+    virtualized space using the primary monitor's scale factor.
 
     The work area excludes the taskbar. Returns None if the query fails.
     """
     try:
         user32 = ctypes.windll.user32
-        pt = wintypes.POINT()
-        if not user32.GetCursorPos(ctypes.byref(pt)):
-            return None
-        MONITOR_DEFAULTTONEAREST = 2
-        user32.MonitorFromPoint.restype = wintypes.HANDLE
-        hmon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)
+        _configure_user32(user32)
 
-        info = _MONITORINFO()
-        info.cbSize = ctypes.sizeof(_MONITORINFO)
-        if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
-            return None
-        r = info.rcWork
-        return (r.left, r.top, r.right, r.bottom)
-    except (OSError, AttributeError):
+        # Virtualized primary size == the space tkinter geometry uses.
+        virt_w = user32.GetSystemMetrics(_SM_CXSCREEN)
+        virt_h = user32.GetSystemMetrics(_SM_CYSCREEN)
+
+        # Elevate this thread so the monitor APIs report physical pixels. On
+        # Windows < 1607 this call is absent/fails; we fall back to no scaling.
+        prev_ctx = None
+        set_ctx = getattr(user32, "SetThreadDpiAwarenessContext", None)
+        if set_ctx is not None:
+            set_ctx.restype = wintypes.HANDLE
+            set_ctx.argtypes = [wintypes.HANDLE]
+            prev_ctx = set_ctx(_DPI_PER_MONITOR_AWARE_V2)
+
+        try:
+            pt = wintypes.POINT()
+            if not user32.GetCursorPos(ctypes.byref(pt)):
+                return None
+            hmon = user32.MonitorFromPoint(pt, _MONITOR_DEFAULTTONEAREST)
+
+            info = _MONITORINFO()
+            info.cbSize = ctypes.sizeof(_MONITORINFO)
+            if not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                return None
+            r = info.rcWork
+
+            phys_w = user32.GetSystemMetrics(_SM_CXSCREEN)
+            phys_h = user32.GetSystemMetrics(_SM_CYSCREEN)
+        finally:
+            if prev_ctx:
+                set_ctx(prev_ctx)
+
+        # Map physical monitor coords into tkinter's virtualized space. A
+        # DPI-unaware desktop is uniformly scaled by the primary's factor, so a
+        # single scale is correct across all monitors.
+        sx = virt_w / phys_w if phys_w else 1.0
+        sy = virt_h / phys_h if phys_h else 1.0
+        return (
+            round(r.left * sx), round(r.top * sy),
+            round(r.right * sx), round(r.bottom * sy),
+        )
+    except (OSError, AttributeError, ZeroDivisionError):
         return None
 
 

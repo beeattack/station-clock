@@ -42,6 +42,7 @@ Station_Clock/
 
 | Size   | Canvas px |
 |--------|-----------|
+| Tiny   | 105×105   |
 | Small  | 150×150   |
 | Medium | 250×250   |
 | Large  | 400×400   |
@@ -74,7 +75,7 @@ Station_Clock/
 - Interval alarm fires on wall-clock minute boundaries: every N minutes means
   at minutes divisible by N (e.g. 15 → :00, :15, :30, :45) in the clock's timezone.
 - `alarm_type` is one of `"flash"` (clock face flashes `alarm_flash_color` for
-  30 seconds at 250 ms per toggle), `"sound"` (Windows `SystemExclamation` via
+  10 seconds at 250 ms per toggle), `"sound"` (Windows `SystemExclamation` via
   `winsound`, async), or `"both"`. Left-clicking the clock dismisses an
   active flash immediately.
 - Trigger logic lives in `ClockWindow._check_alarm()` (called from the 100 ms tick);

@@ -21,12 +21,12 @@ from settings import Settings
 from windows_utils import get_cursor_monitor_workarea
 
 
-SIZE_MAP = {"small": 150, "medium": 250, "large": 400}
+SIZE_MAP = {"tiny": 105, "small": 150, "medium": 250, "large": 400}
 
 FLASH_STEP_MS = 250
-FLASH_DURATION_MS = 30_000
+FLASH_DURATION_MS = 10_000
 # Even so the sequence starts on the flash color and ends restored.
-FLASH_TOGGLES = FLASH_DURATION_MS // FLASH_STEP_MS  # 120 toggles = 60 cycles
+FLASH_TOGGLES = FLASH_DURATION_MS // FLASH_STEP_MS  # 40 toggles = 20 cycles
 
 
 class ClockWindow(tk.Toplevel):
@@ -179,7 +179,15 @@ class ClockWindow(tk.Toplevel):
         self.geometry(f"+{new_x}+{new_y}")
 
     def _show_context_menu(self, event: tk.Event) -> None:
-        menu = tk.Menu(self, tearoff=0)
+        # A queued right-click can still arrive after the app has been torn
+        # down (tray "Exit"); there is no interpreter left to build a menu in.
+        try:
+            if not self.winfo_exists():
+                return
+            menu = tk.Menu(self, tearoff=0)
+        except tk.TclError:
+            return
+
         if self._on_settings:
             # Defer via after(0) so tk_popup's nested event loop fully exits
             # before the settings dialog opens its own wait_window loop.
@@ -206,8 +214,13 @@ class ClockWindow(tk.Toplevel):
             )
         try:
             menu.tk_popup(event.x_root, event.y_root)
+        except tk.TclError:
+            return
         finally:
-            menu.grab_release()
+            try:
+                menu.grab_release()
+            except tk.TclError:
+                pass
 
     def move_to_current_screen(self) -> None:
         """Center the clock on the monitor currently under the mouse cursor.

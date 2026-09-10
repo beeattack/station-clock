@@ -26,6 +26,7 @@ _COLOR_FIELDS: list[tuple[str, str]] = [
 ]
 
 _SIZE_OPTIONS: list[tuple[str, str]] = [
+    ("tiny", "Tiny"),
     ("small", "Small"),
     ("medium", "Medium"),
     ("large", "Large"),
